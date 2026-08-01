@@ -1,4 +1,5 @@
 mod http_server;
+mod mdns;
 mod relay;
 mod safety;
 mod wifi;
@@ -20,7 +21,8 @@ fn main() -> anyhow::Result<()> {
     let sysloop = EspSystemEventLoop::take()?;
     let nvs = EspDefaultNvsPartition::take()?;
 
-    let _wifi = wifi::connect(peripherals.modem, sysloop, nvs)?;
+    // let _wifi = wifi::connect(peripherals.modem, sysloop, nvs)?;
+    let _wifi = wifi::start_access_point(peripherals.modem, sysloop, nvs)?;
 
     let pin = PinDriver::output(peripherals.pins.gpio4)?;
     let relay = Relay::new(pin);
@@ -28,6 +30,9 @@ fn main() -> anyhow::Result<()> {
 
     // Le serveur doit rester vivant : on garde la variable.
     let _server = http_server::start(Arc::clone(&guard))?;
+
+    // Doit rester vivant, comme le serveur.
+    let _mdns = mdns::start()?;
 
     // Boucle principale : la sécurité tourne indépendamment du HTTP.
     loop {

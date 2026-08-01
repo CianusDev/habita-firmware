@@ -30,3 +30,10 @@ anyhow = "1.0.104"
 
 [build-dependencies]
 embuild = "0.33"
+
+# Le module `esp_idf_svc::mdns` n'est compilé que si le composant natif ESP-IDF
+# "mdns" est present dans le build. Depuis ESP-IDF v5.x, ce composant n'est plus
+# embarque par defaut : il faut le declarer comme composant distant, gere par
+# l'ESP-IDF Component Manager, qui le telechargera au premier `cargo build`.
+[[package.metadata.esp-idf-sys.extra_components]]
+remote_component = { name = "espressif/mdns", version = "^1.2" }
