@@ -5,8 +5,8 @@ use esp_idf_svc::nvs::EspDefaultNvsPartition;
 use esp_idf_svc::wifi::{AuthMethod, BlockingWifi, ClientConfiguration, Configuration, EspWifi};
 
 // ⚠️ À ne jamais committer avec de vraies valeurs — voir note plus bas.
-const WIFI_SSID: &str = "REDMI15C";
-const WIFI_PASSWORD: &str = "123456789";
+const WIFI_SSID: &str = "WIFI_SSID";
+const WIFI_PASSWORD: &str = "WIFI_PASSWORD";
 
 pub fn connect(
     modem: Modem<'static>,
