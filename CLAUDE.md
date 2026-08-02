@@ -142,9 +142,9 @@ de code ci-dessous.
       le DevKit réel.
 - [x] Contrôle GPIO basique (LED de test avant relais réel).
 - [x] Pilotage d'un relais réel (1 canal).
-- [ ] Logique de sécurité autonome (surcharge/surchauffe).
-- [ ] Serveur HTTP local pour recevoir les commandes ON/OFF.
-- [ ] mDNS pour la découverte automatique.
+- [x] Logique de sécurité autonome (surcharge/surchauffe).
+- [x] Serveur HTTP local pour recevoir les commandes ON/OFF.
+- [x] mDNS pour la découverte automatique.
 - [ ] Extension à 2 canaux.
 - [ ] Configuration manuelle des capteurs/actionneurs sur broches libres.
 
