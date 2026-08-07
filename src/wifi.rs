@@ -1,3 +1,4 @@
+use crate::storage::WifiCredentials;
 use anyhow::Result;
 use esp_idf_svc::eventloop::EspSystemEventLoop;
 use esp_idf_svc::hal::modem::Modem;
@@ -6,81 +7,75 @@ use esp_idf_svc::wifi::{
     AccessPointConfiguration, AuthMethod, BlockingWifi, ClientConfiguration, Configuration, EspWifi,
 };
 
-// ⚠️ À ne jamais committer avec de vraies valeurs — voir note plus bas.
-const WIFI_SSID: &str = "WIFI_SSID";
-const WIFI_PASSWORD: &str = "WIFI_PASSWORD";
-
-pub fn connect(
-    modem: Modem<'static>,
-    sysloop: EspSystemEventLoop,
-    nvs: EspDefaultNvsPartition,
-) -> Result<BlockingWifi<EspWifi<'static>>> {
-    let esp_wifi = EspWifi::new(modem, sysloop.clone(), Some(nvs))?;
-    let mut wifi = BlockingWifi::wrap(esp_wifi, sysloop)?;
-
-    wifi.set_configuration(&Configuration::Client(ClientConfiguration {
-        ssid: WIFI_SSID.try_into().unwrap(),
-        password: WIFI_PASSWORD.try_into().unwrap(),
-        auth_method: AuthMethod::WPA2Personal,
-        ..Default::default()
-    }))?;
-
-    wifi.start()?;
-    log::info!("Wi-Fi: démarrage...");
-    // --- Diagnostic temporaire : lister les réseaux visibles ---
-    let scan_result = wifi.scan()?;
-    for ap in scan_result.iter() {
-        log::info!(
-            "Réseau trouvé : {} | canal {} | signal {} dBm | auth {:?}",
-            ap.ssid,
-            ap.channel,
-            ap.signal_strength,
-            ap.auth_method
-        );
-    }
-    // --- Fin du diagnostic ---
-    wifi.connect()?;
-    log::info!("Wi-Fi: connecté, attente de l'IP...");
-
-    wifi.wait_netif_up()?;
-    let ip_info = wifi.wifi().sta_netif().get_ip_info()?;
-    log::info!("Wi-Fi: prêt — adresse IP = {:?}", ip_info.ip);
-
-    Ok(wifi)
-}
-
-/// SSID du réseau créé par le boîtier lui-même.
 const AP_SSID: &str = "Habita-Setup";
+const AP_PASSWORD: &str = "habita2027";
 
-/// Mot de passe du réseau du boîtier.
-/// ⚠️ Minimum 8 caractères pour du WPA2.
-const AP_PASSWORD: &str = "habita1234";
-
-/// Démarre le boîtier en mode Point d'Accès :
-/// il crée son propre réseau Wi-Fi, sans dépendre d'une box.
-pub fn start_access_point(
-    modem: Modem<'static>,
-    sysloop: EspSystemEventLoop,
-    nvs: EspDefaultNvsPartition,
-) -> Result<BlockingWifi<EspWifi<'static>>> {
-    let esp_wifi = EspWifi::new(modem, sysloop.clone(), Some(nvs))?;
-    let mut wifi = BlockingWifi::wrap(esp_wifi, sysloop)?;
-
-    wifi.set_configuration(&Configuration::AccessPoint(AccessPointConfiguration {
+/// Construit la configuration du point d'accès.
+/// Cet AP reste actif en permanence : c'est le filet de sécurité
+/// qui garantit que le boîtier est toujours joignable.
+fn ap_config() -> AccessPointConfiguration {
+    AccessPointConfiguration {
         ssid: AP_SSID.try_into().unwrap(),
         password: AP_PASSWORD.try_into().unwrap(),
         auth_method: AuthMethod::WPA2Personal,
-        channel: 1,
         max_connections: 4,
         ..Default::default()
-    }))?;
+    }
+}
+
+/// Démarre le Wi-Fi.
+/// - Sans identifiants : mode AP seul.
+/// - Avec identifiants : mode mixte (AP + Client simultanés).
+pub fn start(
+    modem: Modem<'static>,
+    sysloop: EspSystemEventLoop,
+    nvs: EspDefaultNvsPartition,
+    credentials: Option<WifiCredentials>,
+) -> Result<BlockingWifi<EspWifi<'static>>> {
+    let esp_wifi = EspWifi::new(modem, sysloop.clone(), Some(nvs))?;
+    let mut wifi = BlockingWifi::wrap(esp_wifi, sysloop)?;
+
+    // On configure TOUJOURS le mode mixte : l'interface station doit
+    // exister même sans identifiants, sinon le scan Wi-Fi échoue
+    // (ESP_FAIL — rien à scanner sans interface STA).
+    let client_config = match &credentials {
+        Some(creds) => ClientConfiguration {
+            ssid: creds.ssid.as_str().try_into().unwrap(),
+            password: creds.password.as_str().try_into().unwrap(),
+            auth_method: AuthMethod::None,
+            ..Default::default()
+        },
+        _ => ClientConfiguration::default(), // SSID vide : STA active mais inutilisée
+    };
+
+    wifi.set_configuration(&Configuration::Mixed(client_config, ap_config()))?;
+
+    match &credentials {
+        Some(creds) => log::info!("Mode mixte : AP + Client ({})", creds.ssid),
+        _ => log::info!("Mode AP + station inactive (scan disponible)"),
+    }
 
     wifi.start()?;
-    wifi.wait_netif_up()?;
 
-    let ip_info = wifi.wifi().ap_netif().get_ip_info()?;
-    log::info!("Mode AP actif — SSID: {AP_SSID}");
-    log::info!("Adresse du boitier : {:?}", ip_info.ip);
+    // Le point d'accès est opérationnel dès maintenant.
+    let ap_ip = wifi.wifi().ap_netif().get_ip_info()?;
+    log::info!("Point d'acces '{AP_SSID}' actif sur {:?}", ap_ip.ip);
+
+    // Tentative de connexion à la box — l'échec n'est PAS bloquant :
+    // le boîtier reste pilotable via son propre AP.
+    if credentials.is_some() {
+        match wifi.connect() {
+            Ok(()) => {
+                if let Err(e) = wifi.wait_netif_up() {
+                    log::warn!("Box injoignable ({e}) — AP toujours actif");
+                } else {
+                    let sta_ip = wifi.wifi().sta_netif().get_ip_info()?;
+                    log::info!("Connecte a la box, IP = {:?}", sta_ip.ip);
+                }
+            }
+            Err(e) => log::warn!("Echec connexion box ({e}) — AP toujours actif"),
+        }
+    }
 
     Ok(wifi)
 }

@@ -2,9 +2,10 @@ mod http_server;
 mod mdns;
 mod relay;
 mod safety;
+mod storage;
 mod wifi;
 
-use crate::safety::SafetyGuard;
+use crate::{safety::SafetyGuard, storage::Storage};
 use esp_idf_svc::{
     eventloop::EspSystemEventLoop,
     hal::{delay::FreeRtos, gpio::PinDriver, peripherals::Peripherals},
@@ -21,15 +22,36 @@ fn main() -> anyhow::Result<()> {
     let sysloop = EspSystemEventLoop::take()?;
     let nvs = EspDefaultNvsPartition::take()?;
 
-    // let _wifi = wifi::connect(peripherals.modem, sysloop, nvs)?;
-    let _wifi = wifi::start_access_point(peripherals.modem, sysloop, nvs)?;
+    // La partition NVS est utilisée à deux endroits : par notre Storage
+    // (identifiants Wi-Fi) et par le driver Wi-Fi lui-même. On la clone :
+    // EspDefaultNvsPartition est conçu pour ça (compteur de références interne).
+    let storage = Arc::new(Mutex::new(Storage::new(nvs.clone())?));
+    // Lecture des identifiants avant de démarrer le Wi-Fi
+    let credentials = storage
+        .lock()
+        .map_err(|_| anyhow::anyhow!("verrou empoisonné"))?
+        .load_wifi();
+
+    if credentials.is_some() {
+        log::info!("Identifiants Wi-Fi trouves en memoire");
+    } else {
+        log::info!("Aucun identifiant enregistre — mode AP seul");
+    }
+
+    // Le Wi-Fi doit rester vivant : on garde la variable.
+    let wifi = Arc::new(Mutex::new(wifi::start(
+        peripherals.modem,
+        sysloop,
+        nvs,
+        credentials,
+    )?));
 
     let pin = PinDriver::output(peripherals.pins.gpio4)?;
     let relay = Relay::new(pin);
     let guard = Arc::new(Mutex::new(SafetyGuard::new(relay)));
 
     // Le serveur doit rester vivant : on garde la variable.
-    let _server = http_server::start(Arc::clone(&guard))?;
+    let _server = http_server::start(Arc::clone(&guard), Arc::clone(&storage), Arc::clone(&wifi))?;
 
     // Doit rester vivant, comme le serveur.
     let _mdns = mdns::start()?;
@@ -46,17 +68,4 @@ fn main() -> anyhow::Result<()> {
         }
         FreeRtos::delay_ms(1000);
     }
-
-    // loop {
-    //     log::info!("Relais : ON");
-    //     led.set_high()?;
-    //     guard.request_on()?;
-    //     FreeRtos::delay_ms(4000);
-
-    //     log::info!("Relais : OFF");
-    //     led.set_low()?;
-    //     guard.request_off()?;
-    //     FreeRtos::delay_ms(4000);
-    //     guard.check()?;
-    // }
 }
