@@ -1,11 +1,12 @@
+mod channels;
+mod device;
 mod http_server;
 mod mdns;
 mod relay;
 mod safety;
 mod storage;
 mod wifi;
-
-use crate::{safety::SafetyGuard, storage::Storage};
+use crate::{channels::Channels, safety::SafetyGuard, storage::Storage};
 use esp_idf_svc::{
     eventloop::EspSystemEventLoop,
     hal::{delay::FreeRtos, gpio::PinDriver, peripherals::Peripherals},
@@ -46,12 +47,19 @@ fn main() -> anyhow::Result<()> {
         credentials,
     )?));
 
-    let pin = PinDriver::output(peripherals.pins.gpio4)?;
-    let relay = Relay::new(pin);
-    let guard = Arc::new(Mutex::new(SafetyGuard::new(relay)));
+    // Un seul relais est câblé aujourd'hui, sur GPIO 4. Le contrat expose donc
+    // un seul canal : annoncer un canal 2 inerte donnerait à l'application un
+    // interrupteur qui ne commande rien. Câbler le second relais consiste à
+    // ajouter son garde à ce vecteur — les routes et `/status` suivent seuls.
+    let canal_1 = SafetyGuard::new(Relay::new(PinDriver::output(peripherals.pins.gpio4)?));
+    let channels = Arc::new(Mutex::new(Channels::new(vec![canal_1])));
 
     // Le serveur doit rester vivant : on garde la variable.
-    let _server = http_server::start(Arc::clone(&guard), Arc::clone(&storage), Arc::clone(&wifi))?;
+    let _server = http_server::start(
+        Arc::clone(&channels),
+        Arc::clone(&storage),
+        Arc::clone(&wifi),
+    )?;
 
     // Doit rester vivant, comme le serveur.
     let _mdns = mdns::start()?;
@@ -61,10 +69,10 @@ fn main() -> anyhow::Result<()> {
         {
             // Verrou pris brièvement, puis relâché immédiatement
             // pour ne pas bloquer les requêtes HTTP entrantes.
-            let mut g = guard
+            let mut c = channels
                 .lock()
                 .map_err(|_| anyhow::anyhow!("verrou empoisonné"))?;
-            g.check()?;
+            c.check_all()?;
         }
         FreeRtos::delay_ms(1000);
     }
