@@ -64,16 +64,15 @@ fn main() -> anyhow::Result<()> {
     // Doit rester vivant, comme le serveur.
     let _mdns = mdns::start()?;
 
-    // Boucle principale : la sécurité tourne indépendamment du HTTP.
+    // Boucle principale. Elle ne surveille rien aujourd'hui : la seule
+    // protection autonome envisagée est thermique, et la sonde n'existe pas
+    // encore côté matériel (voir `safety.rs`). Le circuit reste protégé par son
+    // DPN, comme avant Habita.
+    //
+    // Elle doit malgré tout exister : rendre la main depuis `main` ferait
+    // redémarrer l'ESP32. Le serveur HTTP et mDNS tournent sur leurs propres
+    // tâches ; c'est ici que la lecture de température viendra se brancher.
     loop {
-        {
-            // Verrou pris brièvement, puis relâché immédiatement
-            // pour ne pas bloquer les requêtes HTTP entrantes.
-            let mut c = channels
-                .lock()
-                .map_err(|_| anyhow::anyhow!("verrou empoisonné"))?;
-            c.check_all()?;
-        }
         FreeRtos::delay_ms(1000);
     }
 }

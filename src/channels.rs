@@ -1,5 +1,4 @@
 use crate::safety::SafetyGuard;
-use anyhow::Result;
 
 /// Les canaux de commutation du boîtier, indexés par leur numéro d'API.
 ///
@@ -44,29 +43,5 @@ impl Channels {
             .iter()
             .enumerate()
             .map(|(index, guard)| (index as u8 + 1, guard))
-    }
-
-    /// Vérifie la sécurité de tous les canaux.
-    ///
-    /// Appelée par la boucle principale. L'échec d'un canal ne doit pas empêcher
-    /// les autres d'être vérifiés : on les parcourt tous, puis on renvoie la
-    /// première erreur rencontrée. Sur une fonction de sécurité, abandonner au
-    /// premier problème laisserait un autre circuit sans surveillance.
-    pub fn check_all(&mut self) -> Result<()> {
-        let mut premiere_erreur = None;
-
-        for (index, guard) in self.guards.iter_mut().enumerate() {
-            if let Err(e) = guard.check() {
-                log::error!("Channels: echec du controle du canal {}: {e}", index + 1);
-                if premiere_erreur.is_none() {
-                    premiere_erreur = Some(e);
-                }
-            }
-        }
-
-        match premiere_erreur {
-            Some(e) => Err(e),
-            _ => Ok(()),
-        }
     }
 }

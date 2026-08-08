@@ -49,11 +49,9 @@ struct StatusResponse {
 struct RelayState {
     channel: u8,
     on: bool,
+    /// Depuis combien de temps le canal est actif. Information d'affichage,
+    /// pas de sécurité — voir `SafetyGuard`.
     on_duration_secs: Option<u64>,
-    /// Secondes avant la coupure automatique de sécurité.
-    /// L'app s'en sert pour prévenir l'utilisateur ; le boîtier, lui,
-    /// coupe de toute façon sans attendre de confirmation.
-    remaining_secs: Option<u64>,
 }
 
 #[derive(Serialize)]
@@ -170,7 +168,7 @@ pub fn start(
                     }
                     // Route enregistrée pour un canal disparu : ne peut arriver
                     // que si le câblage change sans que les routes suivent.
-                    Ok(None) => send_error(
+                    Ok(_) => send_error(
                         request,
                         404,
                         "unknown_channel",
@@ -254,7 +252,6 @@ pub fn start(
                         channel,
                         on: guard.is_on(),
                         on_duration_secs: guard.on_duration_secs(),
-                        remaining_secs: guard.remaining_secs(),
                     })
                     .collect::<Vec<_>>()
             });

@@ -69,7 +69,7 @@ pub fn status(wifi: &BlockingWifi<EspWifi<'static>>) -> Result<NetworkStatus> {
         let ip = wifi.wifi().sta_netif().get_ip_info()?.ip.to_string();
         let (ssid, rssi) = match sta_ap_info() {
             Some((ssid, rssi)) => (ssid, Some(rssi)),
-            None => (String::new(), None),
+            _ => (String::new(), None),
         };
         return Ok(NetworkStatus {
             mode: "sta",
