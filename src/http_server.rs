@@ -1,6 +1,7 @@
 use crate::channels::Channels;
+use crate::circuits::Config;
 use crate::device::{device_id, uptime_secs, API_VERSION};
-use crate::storage::Storage;
+use crate::storage::{Storage, MAX_CIRCUITS_OCTETS};
 use crate::wifi::{self, NetworkStatus};
 use anyhow::Result;
 use esp_idf_svc::http::server::{Configuration, EspHttpConnection, EspHttpServer, Request};
@@ -213,7 +214,10 @@ pub fn start(
         // 512 octets : un SSID de 32 et une clé WPA2 de 63 tiennent large, avec
         // de la marge pour l'échappement JSON des caractères spéciaux.
         let mut buf = [0u8; 512];
-        let len = request.read(&mut buf)?;
+        let len = match lire_corps(&mut request, &mut buf)? {
+            Some(len) => len,
+            _ => return send_error(request, 400, "body_too_large", "corps de requete trop long"),
+        };
 
         let parsed: Result<WifiConfigRequest, _> = serde_json::from_slice(&buf[..len]);
 
@@ -235,6 +239,69 @@ pub fn start(
                 planifier_redemarrage();
                 send_json(request, 200, &StatusResponse { status: "ok" })
             }
+            Err(e) => send_error(request, 503, "storage_failed", e.to_string()),
+        }
+    })?;
+
+    // --- Routes : mise en service des circuits ---
+    //
+    // Noms, calibres et usages vivent **dans le boîtier**, pas dans l'app.
+    // Trois conséquences voulues : réinstaller l'app ne perd pas le travail de
+    // l'électricien, un deuxième téléphone du foyer voit la même installation
+    // sans rien saisir, et l'app n'a aucune donnée d'installation à stocker.
+    //
+    // Aucun redémarrage ici, contrairement à `/config/wifi` : rien de ce qui est
+    // écrit ne change la façon dont le boîtier démarre.
+
+    let storage_lire = Arc::clone(&storage);
+    server.fn_handler(
+        "/config/circuits",
+        Method::Get,
+        move |request| match storage_lire.lock() {
+            Ok(st) => send_json(request, 200, &st.load_circuits()),
+            Err(_) => send_error(request, 503, "internal", "verrou empoisonne"),
+        },
+    )?;
+
+    let storage_ecrire = Arc::clone(&storage);
+    server.fn_handler("/config/circuits", Method::Post, move |mut request| {
+        // Sur le tas : la pile d'une tâche du serveur HTTP est étroite.
+        let mut buf = vec![0u8; MAX_CIRCUITS_OCTETS];
+
+        let len = match lire_corps(&mut request, &mut buf)? {
+            Some(len) => len,
+            _ => {
+                return send_error(
+                    request,
+                    400,
+                    "body_too_large",
+                    format!("corps de requete au-dela de {MAX_CIRCUITS_OCTETS} octets"),
+                )
+            }
+        };
+
+        let mut config: Config = match serde_json::from_slice(&buf[..len]) {
+            Ok(config) => config,
+            Err(e) => return send_error(request, 400, "invalid_json", e.to_string()),
+        };
+
+        // Un canal décrit mais non câblé donnerait à l'app une carte de circuit
+        // sans interrupteur derrière — refus net plutôt qu'enregistrement.
+        if let Err(motif) = config.valider(nombre_canaux as u8) {
+            return send_error(request, 400, "invalid_config", motif);
+        }
+
+        config.normaliser();
+
+        let ecriture = storage_ecrire
+            .lock()
+            .map_err(|_| anyhow::anyhow!("verrou empoisonné"))
+            .and_then(|mut st| st.save_circuits(&config));
+
+        match ecriture {
+            // On rend la configuration normalisée : l'app récupère `max_watts`
+            // sans avoir à relire, et sans jamais le calculer elle-même.
+            Ok(()) => send_json(request, 200, &config),
             Err(e) => send_error(request, 503, "storage_failed", e.to_string()),
         }
     })?;
@@ -299,6 +366,40 @@ pub fn start(
 
     log::info!("Serveur HTTP demarre (API v{API_VERSION}, {nombre_canaux} canal/canaux)");
     Ok(server)
+}
+
+/// Lit le corps d'une requête jusqu'à épuisement.
+///
+/// **Un seul `read` ne suffit pas.** TCP découpe comme il veut : un corps de
+/// quelques centaines d'octets peut très bien arriver en deux segments, et un
+/// unique appel ne rendrait que le premier. Le JSON serait alors tronqué, et le
+/// boîtier répondrait `400` à une requête parfaitement valide — panne
+/// intermittente, dépendant du réseau, impossible à reproduire à volonté.
+///
+/// Rend le nombre d'octets lus, ou `None` si le corps dépasse le tampon.
+fn lire_corps(
+    request: &mut Request<&mut EspHttpConnection>,
+    buf: &mut [u8],
+) -> Result<Option<usize>> {
+    let mut total = 0;
+
+    loop {
+        if total == buf.len() {
+            // Tampon plein : reste à savoir si le corps tenait tout juste ou
+            // s'il déborde. Un octet de plus tranche.
+            let mut rab = [0u8; 1];
+            return Ok(if request.read(&mut rab)? == 0 {
+                Some(total)
+            } else {
+                None
+            });
+        }
+
+        match request.read(&mut buf[total..])? {
+            0 => return Ok(Some(total)),
+            lus => total += lus,
+        }
+    }
 }
 
 /// Redémarre le boîtier après un court délai.

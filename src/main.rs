@@ -1,4 +1,5 @@
 mod channels;
+mod circuits;
 mod device;
 mod http_server;
 mod mdns;
