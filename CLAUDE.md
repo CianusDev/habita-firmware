@@ -100,10 +100,8 @@ Toute modification doit passer ces trois checks avant d'être considérée termi
 
 ## Architecture
 
-Le projet est actuellement à l'état minimal (`src/main.rs` uniquement, sortie
-"Hello, world!" sur les logs) — généré depuis `esp-idf-template`, approche "std" (pas
-`no_std`). Deux fonctions d'init sont obligatoires en tout début de `main()` et devront
-rester en tête de toute évolution du fichier :
+Généré depuis `esp-idf-template`, approche "std" (pas `no_std`). Deux fonctions d'init
+sont obligatoires en tout début de `main()` et doivent rester en tête du fichier :
 
 1. `esp_idf_svc::sys::link_patches()` — nécessaire pour que certains patches runtime
    d'`esp-idf-sys` se lient correctement (sans ça, comportement indéfini côté ESP-IDF).
@@ -129,10 +127,47 @@ Le toolchain ESP-IDF lui-même (compilateurs C, SDK IDF v5.5.3) est géré par `
 (`build-rs`) et téléchargé dans `.embuild/` (ignoré par git) lors du premier build — ne
 pas s'étonner d'un premier `cargo build` long.
 
-Il n'y a pour l'instant qu'un seul fichier source. Au fur et à mesure que les modules du
-périmètre V1 (relais, sécurité, serveur HTTP, mDNS, config GPIO) seront implémentés,
-proposer une structure de fichiers avant de la créer, comme indiqué dans les Conventions
-de code ci-dessous.
+### Les modules
+
+```
+src/
+├── main.rs         init, brochage, assemblage des tâches
+├── device.rs       identité (MAC, nom, mot de passe AP), version d'API, uptime
+├── wifi.rs         mode mixte AP + STA, scan, état réseau
+├── mdns.rs         annonce _http._tcp
+├── http_server.rs  les 8 routes de l'API v1
+├── storage.rs      NVS : identifiants Wi-Fi, mise en service
+├── circuits.rs     noms, calibres, usages — validation et normalisation
+├── channels.rs     numéros de canaux (1-indexés) → gardes
+├── safety.rs       point de passage unique vers un relais
+├── relay.rs        une broche, deux méthodes
+├── sensors.rs      cache des mesures + thread d'échantillonnage (cœur 1)
+├── dht22.rs        pilote bit-bang du DHT22
+└── ldr.rs          photorésistance sur ADC1
+```
+
+**Le brochage est dans `main.rs`**, et nulle part ailleurs : relais du canal 1 sur
+GPIO 4, canal 2 sur GPIO 12, DHT22 sur GPIO 23, photorésistance sur GPIO 34. Changer un
+fil, c'est changer une ligne là-bas.
+
+Deux points d'alimentation qui ont coûté une soirée de mise au point, et qu'aucune ligne
+de code ne peut rattraper :
+
+- **Le module double relais s'alimente en 5 V** (broche `5V`/`VIN` du DevKitC), pas en
+  3,3 V. La bobine `SRD-05VDC-SL-C` ne colle pas à 3,3 V, alors que l'optocoupleur
+  d'entrée s'allume dès ~1,2 V : sur du 3,3 V, la LED du canal obéit aux commandes et le
+  contact ne bouge jamais. C'est le symptôme à reconnaître — commande apparemment saine,
+  circuit jamais commuté.
+- **Le module est actif au niveau bas** : `IN` tirée à la masse ferme le contact. Le sens
+  vit dans `relay::NIVEAU_ACTIF`, et nulle part ailleurs.
+
+Deux pièges qui ne se devinent pas, tous deux détaillés dans les modules concernés :
+
+- **Le backend LLVM Xtensa ne compile pas la désérialisation serde_json d'un `f32`.**
+  Utiliser `f64` — le JSON ne change pas, et le flottant est émulé sur cette cible de
+  toute façon.
+- **Un seul `read()` ne suffit pas à lire un corps de requête HTTP.** TCP découpe, et le
+  JSON serait tronqué de façon intermittente. `lire_corps()` boucle jusqu'à épuisement.
 
 ## État d'avancement actuel
 
@@ -141,12 +176,52 @@ de code ci-dessous.
 - [x] Projet généré via `esp-idf-template`, premier "Hello, world!" flashé et vérifié sur
       le DevKit réel.
 - [x] Contrôle GPIO basique (LED de test avant relais réel).
-- [x] Pilotage d'un relais réel (1 canal).
-- [x] Logique de sécurité autonome (surcharge/surchauffe).
+- [x] Pilotage de relais réels — 2 canaux, GPIO 4 et GPIO 12, module double relais
+      alimenté en 5 V. Claquement des deux contacts vérifié le 29 août 2026.
 - [x] Serveur HTTP local pour recevoir les commandes ON/OFF.
 - [x] mDNS pour la découverte automatique.
-- [ ] Extension à 2 canaux.
-- [ ] Configuration manuelle des capteurs/actionneurs sur broches libres.
+- [x] API v1 : canaux numérotés, codes HTTP, erreurs JSON. *Non vérifiée sur matériel.*
+- [x] Mise en service en NVS (`/config/circuits`). *Non vérifiée sur matériel.*
+- [x] Lecture de capteurs additionnels — DHT22 et photorésistance, publiés dans
+      `sensors` de `/status`. **Vérifiée sur matériel le 29 août 2026** : les deux
+      capteurs remontent jusqu'à l'application.
+- [x] Extension à 2 canaux — câblée et vérifiée le 29 août 2026, sur carte d'essai et
+      **hors 230 V**. Deux réserves matérielles avant tout raccordement au tableau,
+      détaillées dans « Avant le premier raccordement au 230 V ».
+- [ ] Déclaration des capteurs depuis l'app (`/config/modules`) — aujourd'hui, le
+      câblage est décrit dans `main.rs` et l'app le dit.
+- [ ] Journal des événements + `POST /time`.
+- [ ] **Protection thermique du boîtier.** ⚠️ La ligne « logique de sécurité autonome »
+      qui figurait ici était fausse : la coupure sur durée a été **retirée le 8 août
+      2026** — elle ne protégeait ni le circuit, couvert par son DPN, ni le boîtier, une
+      durée n'étant pas une température. `safety.rs` ne lit aucun capteur et **le
+      firmware ne coupe plus rien de lui-même.** Ce qui viendra portera sur le matériel
+      Habita : sonde au contact du relais ou de l'alimentation, seuils calibrés sur la
+      carte réelle. Le DHT22 ne joue pas ce rôle — il mesure la pièce.
+
+## Avant le premier raccordement au 230 V
+
+Deux réserves matérielles, qu'aucune ligne de code ne peut lever — elles portent sur des
+instants où le firmware ne tourne pas encore.
+
+**GPIO 12 est une broche de strapping (MTDI).** Son niveau au reset fixe la tension
+d'alimentation de la flash, et l'ESP32 y active un tirage interne vers le bas pour cela.
+Ce tirage bas se bat contre le tirage haut du module relais sur `IN2`, et les deux issues
+sont mauvaises : si le module gagne, la carte ne démarre plus ; s'il perd, `IN2` est bas
+au démarrage — donc, sur un module actif au niveau bas, **le canal 2 est fermé pendant
+tout le boot**. Déplacer le canal 2 vers GPIO 27, 26 ou 25, qui n'ont aucune fonction de
+démarrage, puis changer la ligne correspondante dans `main.rs`.
+
+**Résistances externes de tirage sur `IN1` et `IN2`**, dans le sens du repos (vers le
+haut, ce module étant actif au niveau bas). Entre le reset et la construction des
+pilotes, les broches sont des entrées qui flottent pendant quelques centaines de
+millisecondes. `Relay::new` impose l'état repos dès qu'il s'exécute, mais il ne s'exécute
+pas avant : seule une résistance couvre cette fenêtre.
+
+Un troisième point à surveiller, sans gravité mais qui fait perdre du temps : deux
+bobines à ~70 mA s'ajoutent aux ~300 mA de l'ESP32 en émission Wi-Fi. Un port USB faible
+peut provoquer un redémarrage au moment exact où les deux canaux commutent. Le remède est
+une alimentation externe, jamais du code.
 
 ## Feuille de route (voir le planning complet dans le cahier des charges)
 
@@ -167,6 +242,5 @@ ce qui est décrit ici, le signaler plutôt que de trancher silencieusement.
 - Gestion d'erreurs : utiliser `anyhow`/`Result` de façon explicite, éviter les
   `.unwrap()` en dehors du code de test ou de l'initialisation non récupérable — sur un
   firmware de sécurité, un panic non géré est un vrai risque fonctionnel.
-- Nommage des modules à définir au fur et à mesure (`relay`, `safety`, `http_server`,
-  `mdns`, `gpio_config`...) — proposer une structure de fichiers avant de la créer si le
-  projet grossit.
+- Nommage des modules : voir la carte plus haut. Un module par responsabilité, nom de
+  fichier en anglais, commentaires et messages d'erreur en français.

@@ -1,6 +1,7 @@
 use crate::channels::Channels;
 use crate::circuits::Config;
 use crate::device::{device_id, uptime_secs, API_VERSION};
+use crate::sensors::{SensorState, Sensors};
 use crate::storage::{Storage, MAX_CIRCUITS_OCTETS};
 use crate::wifi::{self, NetworkStatus};
 use anyhow::Result;
@@ -14,6 +15,7 @@ use std::sync::{Arc, Mutex};
 /// Alias pour alléger les signatures.
 type SharedWifi = Arc<Mutex<BlockingWifi<EspWifi<'static>>>>;
 type SharedChannels = Arc<Mutex<Channels>>;
+type SharedSensors = Arc<Mutex<Sensors>>;
 
 // --- Contrat V1 -------------------------------------------------------------
 //
@@ -66,6 +68,14 @@ struct DeviceStatus {
     /// Uniquement les canaux réellement câblés — un canal annoncé mais inerte
     /// donnerait à l'app un interrupteur qui ment.
     relays: Vec<RelayState>,
+    /// Mesures des capteurs additionnels, telles que le thread
+    /// d'échantillonnage les a déposées. Vide s'il n'y en a aucun.
+    ///
+    /// Ajout **compatible** : `api` reste à 1. Un champ nouveau ne casse
+    /// personne — une application plus ancienne l'ignore, une plus récente
+    /// s'accommode de son absence. C'est un changement de *forme* d'un champ
+    /// existant qui imposerait une nouvelle version.
+    sensors: Vec<SensorState>,
 }
 
 /// Réponse d'erreur. `error` est un code stable, destiné au programme ;
@@ -91,8 +101,17 @@ fn send_json<S: Serialize>(
     value: &S,
 ) -> Result<()> {
     let json = serde_json::to_string(value)?;
-    let mut response =
-        request.into_response(status, None, &[("Content-Type", "application/json")])?;
+    // `charset=utf-8` explicite, alors que le JSON l'est déjà par définition
+    // (RFC 8259 § 8.1). La raison est pratique : la règle de repli d'un client
+    // HTTP sans `charset` est souvent latin-1, et rendrait « Â°C » là où le
+    // boîtier a écrit « °C ». L'application ne s'y fie plus — elle décode en
+    // UTF-8 quoi qu'il arrive — mais un `curl`, un navigateur ou le prochain
+    // client, si.
+    let mut response = request.into_response(
+        status,
+        None,
+        &[("Content-Type", "application/json; charset=utf-8")],
+    )?;
     response.write_all(json.as_bytes())?;
     Ok(())
 }
@@ -117,6 +136,7 @@ pub fn start(
     channels: SharedChannels,
     storage: Arc<Mutex<Storage>>,
     wifi: SharedWifi,
+    sensors: SharedSensors,
 ) -> Result<EspHttpServer<'static>> {
     let mut server = EspHttpServer::new(&Configuration::default())?;
 
@@ -309,6 +329,7 @@ pub fn start(
     // --- Route : état du boîtier (source de vérité) ---
     let channels_status = Arc::clone(&channels);
     let wifi_status = Arc::clone(&wifi);
+    let sensors_status = Arc::clone(&sensors);
     server.fn_handler("/status", Method::Get, move |request| {
         let relays = channels_status
             .lock()
@@ -328,6 +349,19 @@ pub fn start(
             .map_err(|_| anyhow::anyhow!("verrou empoisonné"))
             .and_then(|w| wifi::status(&w));
 
+        // Les capteurs ne peuvent pas faire échouer `/status`. Cette route porte
+        // l'état des relais, dont dépend le pilotage : la rendre indisponible
+        // parce qu'un thermomètre est en panne désarmerait les interrupteurs de
+        // l'application pour rien. Un verrou perdu donne une liste vide, et
+        // l'écran des modules le dit à sa façon.
+        let sensors = match sensors_status.lock() {
+            Ok(sensors) => sensors.etat(),
+            Err(_) => {
+                log::warn!("Capteurs: verrou empoisonne, /status sans mesures");
+                Vec::new()
+            }
+        };
+
         match (relays, network) {
             (Ok(relays), Ok(network)) => send_json(
                 request,
@@ -340,6 +374,7 @@ pub fn start(
                     uptime_secs: uptime_secs(),
                     network,
                     relays,
+                    sensors,
                 },
             ),
             (Err(e), _) | (_, Err(e)) => send_error(request, 503, "unavailable", e.to_string()),
