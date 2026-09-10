@@ -147,7 +147,7 @@ src/
 ```
 
 **Le brochage est dans `main.rs`**, et nulle part ailleurs : relais du canal 1 sur
-GPIO 4, canal 2 sur GPIO 12, DHT22 sur GPIO 23, photorésistance sur GPIO 34. Changer un
+GPIO 4, canal 2 sur GPIO 27, DHT22 sur GPIO 23, photorésistance sur GPIO 34. Changer un
 fil, c'est changer une ligne là-bas.
 
 Deux points d'alimentation qui ont coûté une soirée de mise au point, et qu'aucune ligne
@@ -176,8 +176,10 @@ Deux pièges qui ne se devinent pas, tous deux détaillés dans les modules conc
 - [x] Projet généré via `esp-idf-template`, premier "Hello, world!" flashé et vérifié sur
       le DevKit réel.
 - [x] Contrôle GPIO basique (LED de test avant relais réel).
-- [x] Pilotage de relais réels — 2 canaux, GPIO 4 et GPIO 12, module double relais
-      alimenté en 5 V. Claquement des deux contacts vérifié le 29 août 2026.
+- [x] Pilotage de relais réels — 2 canaux, GPIO 4 et GPIO 27, module double relais
+      alimenté en 5 V. Claquement des deux contacts vérifié le 29 août 2026, le canal 2
+      alors sur GPIO 12 ; déplacé sur GPIO 27 le 10 septembre 2026 pour libérer la
+      broche de strapping — recâblage de `IN2` et revérification à faire.
 - [x] Serveur HTTP local pour recevoir les commandes ON/OFF.
 - [x] mDNS pour la découverte automatique.
 - [x] API v1 : canaux numérotés, codes HTTP, erreurs JSON. *Non vérifiée sur matériel.*
@@ -204,13 +206,14 @@ Deux pièges qui ne se devinent pas, tous deux détaillés dans les modules conc
 Deux réserves matérielles, qu'aucune ligne de code ne peut lever — elles portent sur des
 instants où le firmware ne tourne pas encore.
 
-**GPIO 12 est une broche de strapping (MTDI).** Son niveau au reset fixe la tension
-d'alimentation de la flash, et l'ESP32 y active un tirage interne vers le bas pour cela.
-Ce tirage bas se bat contre le tirage haut du module relais sur `IN2`, et les deux issues
-sont mauvaises : si le module gagne, la carte ne démarre plus ; s'il perd, `IN2` est bas
-au démarrage — donc, sur un module actif au niveau bas, **le canal 2 est fermé pendant
-tout le boot**. Déplacer le canal 2 vers GPIO 27, 26 ou 25, qui n'ont aucune fonction de
-démarrage, puis changer la ligne correspondante dans `main.rs`.
+**Recâbler le fil de `IN2` (canal 2) de GPIO 12 vers GPIO 27.** GPIO 12 (MTDI) est une
+broche de strapping : son niveau au reset fixe la tension d'alimentation de la flash, et
+l'ESP32 y active un tirage interne vers le bas pour cela. Le module relais tire `IN2`
+vers son niveau de repos ; sur GPIO 12, ce tirage maintenait la broche haute au reset —
+flash mal alimentée, carte qui ne démarre plus (`invalid header: 0xffffffff` en boucle).
+Le firmware pilote désormais le canal 2 sur GPIO 27 (`main.rs`, 10 septembre 2026 ;
+GPIO 27, 26 et 25 n'ont aucune fonction de démarrage), mais le câble physique, lui,
+reste à déplacer.
 
 **Résistances externes de tirage sur `IN1` et `IN2`**, dans le sens du repos (vers le
 haut, ce module étant actif au niveau bas). Entre le reset et la construction des

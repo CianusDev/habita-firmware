@@ -54,6 +54,34 @@ fn main() -> anyhow::Result<()> {
     esp_idf_svc::log::EspLogger::initialize_default();
 
     let peripherals = Peripherals::take()?;
+
+    // Les deux canaux du module double relais : `IN1` sur GPIO 4, `IN2` sur
+    // GPIO 27. L'ordre de ce vecteur **est** la numérotation de l'API : le
+    // premier élément répond à `/relay/1/on`. Les intervertir donnerait un
+    // boîtier qui commute le mauvais départ sans qu'aucun test logiciel ne s'en
+    // aperçoive — seul le claquement du bon relais le dit.
+    //
+    // ⚠️ Ce bloc vient avant le Wi-Fi, la NVS et le serveur, et doit y rester :
+    // entre le reset et l'appel à `Relay::new`, les broches sont des entrées qui
+    // flottent, et ce module — actif au niveau bas — voit alors ses deux relais
+    // coller (les deux LED de canal s'allument à chaque redémarrage, sans que
+    // personne l'ait demandé). Le logiciel ne peut pas supprimer cette fenêtre,
+    // rien ne tourne avant `main` ; la construire ici, avant les initialisations
+    // qui prennent des dizaines de millisecondes, la ramène au strict minimum du
+    // démarrage. Le correctif complet est matériel : résistances de tirage sur
+    // `IN1`/`IN2` vers 3V3 — voir `CLAUDE.md`, § « Avant le premier raccordement
+    // au 230 V ».
+    //
+    // Canal 2 sur GPIO 27, et non GPIO 12 : GPIO 12 (MTDI) est une broche de
+    // strapping dont le niveau au reset fixe la tension d'alimentation de la
+    // flash. Le module relais, en tirant `IN2` vers son niveau de repos, la
+    // maintenait haute au reset — flash mal alimentée, la carte ne démarrait
+    // plus (`invalid header: 0xffffffff` en boucle). GPIO 27, 26 et 25 n'ont
+    // aucune fonction de démarrage. Le câble de `IN2` est à déplacer sur GPIO 27.
+    let canal_1 = SafetyGuard::new(Relay::new(PinDriver::output(peripherals.pins.gpio4)?)?);
+    let canal_2 = SafetyGuard::new(Relay::new(PinDriver::output(peripherals.pins.gpio27)?)?);
+    let channels = Arc::new(Mutex::new(Channels::new(vec![canal_1, canal_2])));
+
     let sysloop = EspSystemEventLoop::take()?;
     let nvs = EspDefaultNvsPartition::take()?;
 
@@ -80,22 +108,6 @@ fn main() -> anyhow::Result<()> {
         nvs,
         credentials,
     )?));
-
-    // Les deux canaux du module double relais : `IN1` sur GPIO 4, `IN2` sur
-    // GPIO 12. L'ordre de ce vecteur **est** la numérotation de l'API : le
-    // premier élément répond à `/relay/1/on`. Les intervertir donnerait un
-    // boîtier qui commute le mauvais départ sans qu'aucun test logiciel ne s'en
-    // aperçoive — seul le claquement du bon relais le dit.
-    //
-    // ⚠️ GPIO 12 est une broche de *strapping* (MTDI) : son niveau au reset fixe
-    // la tension d'alimentation de la flash, et elle doit être **basse** à cet
-    // instant. Un module relais qui tire `IN2` vers son VCC empêcherait l'ESP32
-    // de démarrer. Si la carte ne repart plus après ce câblage, c'est là qu'il
-    // faut regarder d'abord : déplacer le canal 2 vers GPIO 27, 26 ou 25, qui
-    // n'ont aucune fonction de démarrage.
-    let canal_1 = SafetyGuard::new(Relay::new(PinDriver::output(peripherals.pins.gpio4)?)?);
-    let canal_2 = SafetyGuard::new(Relay::new(PinDriver::output(peripherals.pins.gpio12)?)?);
-    let channels = Arc::new(Mutex::new(Channels::new(vec![canal_1, canal_2])));
 
     // Capteurs additionnels. Les mesures vivent en RAM et rien n'en est écrit
     // en NVS : la flash ne supporterait pas une écriture toutes les deux
