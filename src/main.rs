@@ -1,53 +1,18 @@
-mod channels;
-mod circuits;
-mod device;
-mod dht22;
-mod http_server;
-mod ldr;
-mod mdns;
-mod relay;
-mod safety;
-mod sensors;
-mod storage;
-mod wifi;
-use crate::{
-    channels::Channels,
-    safety::SafetyGuard,
-    sensors::{Kind, Sensors},
-    storage::Storage,
-};
 use esp_idf_svc::{
     eventloop::EspSystemEventLoop,
     hal::{delay::FreeRtos, gpio::PinDriver, peripherals::Peripherals},
     nvs::EspDefaultNvsPartition,
 };
-use relay::Relay;
+use habita_firmware::{
+    channels::Channels,
+    http_server, mdns,
+    relay::Relay,
+    safety::SafetyGuard,
+    sensors::{self, Kind, Sensors},
+    storage::Storage,
+    wifi, GPIO_DHT22, GPIO_LDR,
+};
 use std::sync::{Arc, Mutex};
-
-// --- Brochage ---------------------------------------------------------------
-//
-// Le câblage réel de la carte d'essai, et rien d'autre. Ces constantes sont la
-// seule description qu'ait le firmware du matériel qui l'entoure : changer un
-// fil, c'est changer une ligne ici.
-//
-// La déclaration des modules depuis l'application (`/config/modules`, écran 09)
-// est une autre affaire, et reste à faire — étape 5 de `conception-v1.md` § 8.
-// Elle ne peut pas se réduire à un réglage : associer une broche à un pilote se
-// fait au démarrage, quand `Peripherals::take()` distribue les broches une fois
-// pour toutes. Un capteur déclaré à chaud demanderait de prendre toutes les
-// broches candidates au démarrage et de choisir ensuite quel pilote y poser.
-//
-// ⚠️ Ces numéros sont **descriptifs** : c'est `peripherals.pins.gpio23` qui lie
-// réellement le pilote à la broche, et le compilateur ne peut pas vérifier que
-// les deux concordent. Ils existent parce que l'application les affiche —
-// `GPIO 23` sous une tuile de module. Le relais, lui, n'a pas de constante :
-// son numéro n'est publié nulle part.
-
-/// Capteur DHT22 — température et humidité ambiantes.
-pub const GPIO_DHT22: u8 = 23;
-
-/// Photorésistance — luminosité relative. Broche d'entrée seule, sur ADC1.
-pub const GPIO_LDR: u8 = 34;
 
 fn main() -> anyhow::Result<()> {
     esp_idf_svc::sys::link_patches();

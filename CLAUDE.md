@@ -89,9 +89,10 @@ toute commande `cargo`). `rust-toolchain.toml` pointe déjà vers le channel `es
   warnings clippy font échouer la CI, pas seulement `cargo build`)
 - Flash + moniteur série sur le DevKit connecté : `cargo run` (le runner configuré dans
   `.cargo/config.toml` exécute `espflash flash --monitor` automatiquement)
-- Tests : pas de tests unitaires actuellement. `harness = false` est réglé dans
-  `Cargo.toml` (uniquement pour éviter des erreurs rust-analyzer avec la cible
-  `espidf`, pas parce que le testing est exclu) — à revoir si des tests sont ajoutés.
+- Tests : `cargo test --no-run` compile la bibliothèque, le binaire et les tests sans
+  flasher la carte. `cargo test` tente d'exécuter les tests avec le runner `espflash` :
+  il nécessite donc un ESP32 connecté. Les tests d'intégration sont dans `tests/` et
+  importent la bibliothèque `habita_firmware`.
 
 La CI (`.github/workflows/rust_ci.yml`) tourne ces trois commandes en matrice à chaque
 push sur `main` et à chaque pull request : `cargo build --release`, `cargo fmt --all --
@@ -131,7 +132,8 @@ pas s'étonner d'un premier `cargo build` long.
 
 ```
 src/
-├── main.rs         init, brochage, assemblage des tâches
+├── lib.rs          modules partagés et logique réutilisable
+├── main.rs         init ESP32, brochage des relais, assemblage des tâches
 ├── device.rs       identité (MAC, nom, mot de passe AP), version d'API, uptime
 ├── wifi.rs         mode mixte AP + STA, scan, état réseau
 ├── mdns.rs         annonce _http._tcp
@@ -144,11 +146,16 @@ src/
 ├── sensors.rs      cache des mesures + thread d'échantillonnage (cœur 1)
 ├── dht22.rs        pilote bit-bang du DHT22
 └── ldr.rs          photorésistance sur ADC1
+
+tests/
+├── circuits_tests.rs  validation et normalisation de la mise en service
+└── sensors_tests.rs   unités, état initial et défauts des capteurs
 ```
 
-**Le brochage est dans `main.rs`**, et nulle part ailleurs : relais du canal 1 sur
-GPIO 4, canal 2 sur GPIO 27, DHT22 sur GPIO 23, photorésistance sur GPIO 34. Changer un
-fil, c'est changer une ligne là-bas.
+**Le brochage des relais est dans `main.rs`**, et nulle part ailleurs : canal 1 sur
+GPIO 4 et canal 2 sur GPIO 27. Les constantes descriptives des capteurs sont dans
+`lib.rs` : DHT22 sur GPIO 23 et photorésistance sur GPIO 34. Changer un fil, c'est
+changer la ligne correspondante.
 
 Deux points d'alimentation qui ont coûté une soirée de mise au point, et qu'aucune ligne
 de code ne peut rattraper :
